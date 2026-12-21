@@ -2,7 +2,7 @@ import numpy as np, pandas as pd, pytest
 from src.data_loader import load_raw
 from src.settings import PlanningSettings
 from src.planning import run_plan
-from src.optimisation import run_rules, comparison_table, choose_best, OBJ_COLUMN, OBJECTIVES
+from src.optimisation import run_rules, comparison_table, choose_best, optimize_weighted_schedule, OBJ_COLUMN, OBJECTIVES
 from src.resource_impact import impact_preview
 from src.schedule_validation import validate_schedule
 
@@ -23,7 +23,7 @@ def test_priority_rule_always_available_with_frozen_convention():
 @pytest.mark.parametrize("obj", list(OBJECTIVES))
 def test_best_matches_the_objective_and_explains(obj):
     best, text = choose_best(TAB, obj)
-    assert best == TAB[OBJ_COLUMN[obj]].idxmin() and best in text and "not a proven optimum" in text
+    assert best == TAB[OBJ_COLUMN[obj]].idxmin() and best in text and "best schedule found" in text
 
 def test_shortest_makespan_is_not_assumed_best_for_other_objectives():
     ms, _ = choose_best(TAB, "makespan"); td, text = choose_best(TAB, "tardiness")
@@ -35,6 +35,42 @@ def test_unscheduled_operations_disqualify_a_faster_plan():
                       "high_priority_flow_min": [1.0, 1.0], "unscheduled_ops": [0, 12]}, index=["A", "B"])
     best, text = choose_best(t, "makespan")
     assert best == "A" and "unscheduled" in text
+
+
+def test_weighted_optimizer_searches_and_returns_a_valid_schedule():
+    weights = {"makespan": 0.5, "balance": 0.0, "tardiness": 0.5, "priority": 0.0}
+    result = optimize_weighted_schedule(RAW, S, EMPTY, "makespan", weights, iterations=8, seed=2)
+    opt = result["optimization"]
+    assert result["meta"]["rule"] == "WEIGHTED"
+    assert set(result["schedule"].assignment_source) == {"RULE_WEIGHTED"}
+    assert validate_schedule(result["schedule"], result["ops"], result["orders"], result["calendar"]) == []
+    assert opt["evaluations"] == 2 * len(RES) + 8
+    assert opt["score"] <= opt["initial_score"]
+    assert opt["objective_weights"] == {"makespan": 0.5, "tardiness": 0.5}
+
+
+def test_weighted_optimizer_reports_monotonic_progress():
+    progress = []
+    optimize_weighted_schedule(
+        RAW, S, EMPTY, "makespan",
+        {"makespan": 0.5, "balance": 0.5},
+        iterations=2, seed=2,
+        progress_callback=lambda fraction, message: progress.append((fraction, message)),
+    )
+    fractions = [fraction for fraction, _ in progress]
+    assert fractions[0] == 0.0 and fractions[-1] == 1.0
+    assert fractions == sorted(fractions)
+    assert any("Searching operation sequences" in message for _, message in progress)
+
+
+@pytest.mark.parametrize("weights, message", [
+    ({"makespan": 0.0}, "at least one"),
+    ({"unknown": 1.0}, "Unknown weighted objective"),
+    ({"makespan": -1.0}, "non-negative"),
+])
+def test_weighted_optimizer_rejects_invalid_weights(weights, message):
+    with pytest.raises(ValueError, match=message):
+        optimize_weighted_schedule(RAW, S, EMPTY, "makespan", weights, iterations=1)
 
 
 # ---- scenarios

@@ -6,23 +6,22 @@ import plotly.graph_objects as go
 import streamlit as st
 from src import database as db, inventory as inv, data_registry as reg
 from src.state import init_state, ensure_plan, materials_view
-from src.ui_components import inject_css, page_header, kpi_row, badge
+from src.ui_components import inject_css, page_header, kpi_row
 from src.exports import to_csv_bytes
 
 init_state(); inject_css(); ss = st.session_state
-page_header("Inventory Management", "Raw-material stock, reservations and consumption linked to production orders. Material master, BOM rates and opening stock are SIMULATED demonstration data.")
+page_header("Inventory Management", "Track stock, reservations and shortages against scheduled production demand.")
 plan = ensure_plan(); mv = materials_view(plan)
 stock, lines, summ = mv["stock"], mv["req_lines"], mv["summary"].set_index("material_id")
 if ss.get("inv_msg"): getattr(st, ss.inv_msg[0])(ss.inv_msg[1]); ss.inv_msg = None
-st.markdown(badge("SIMULATED material data - not factory data", "warn") + " &nbsp; " + f"Simulated records: {reg.status()['simulated']} ({reg.status()['simulated_pct']:.1f}% of operational records, cap 15%)", unsafe_allow_html=True)
 
 n_short = int((summ.status == "Shortage").sum())
 kpi_row([("Tracked inventory items", len(stock)), ("Available inventory (kg)", f"{stock.available.sum():,.0f}"),
          ("Items below reorder level", int((stock.available < stock.reorder_level).sum())), ("Material shortage alerts", n_short, "Materials that cannot cover scheduled demand")])
 
 tbl = stock.assign(shortage=stock.material_id.map(summ.status))
-show = tbl[["material_id", "description", "used_in", "on_hand", "reserved", "available", "safety_stock", "reorder_level", "status", "data_source"]].copy()
-show.columns = ["Material", "Description", "Used in process", "Current stock (kg)", "Reserved (kg)", "Available (kg)", "Safety stock", "Reorder level", "Status", "Data source"]
+show = tbl[["material_id", "description", "used_in", "on_hand", "reserved", "available", "safety_stock", "reorder_level", "status"]].copy()
+show.columns = ["Material", "Description", "Used in process", "Current stock (kg)", "Reserved (kg)", "Available (kg)", "Safety stock", "Reorder level", "Status"]
 st.dataframe(show.round(0), hide_index=True, use_container_width=True)
 st.caption("Status: Out of Stock = nothing on hand; Critical = available below safety stock; Low Stock = available below reorder level; otherwise Healthy.")
 
@@ -101,21 +100,20 @@ with t4:
             reg.guarded_update("sim_materials", m4, {"safety_stock": ss_, "reorder_level": ro}); db.log_activity("Inventory Management", "Reorder level adjusted", m4)
             ss.inv_msg = ("success", "Levels saved (record stays SIMULATED; change is in the audit log)."); st.rerun()
 with t5:
-    st.caption(f"A new item is a simulated record and counts toward the cap. Room for {reg.status()['headroom']} more simulated record(s).")
     i1, i2, i3 = st.columns(3)
-    nid = i1.text_input("Material ID", "RM-NEW"); nd = i2.text_input("Description", "New material (simulated)"); nq = i3.number_input("Opening stock (kg)", 0.0, 1e9, 1000.0)
+    nid = i1.text_input("Material ID", "RM-NEW"); nd = i2.text_input("Description", "New material"); nq = i3.number_input("Opening stock (kg)", 0.0, 1e9, 1000.0)
     j1, j2 = st.columns(2); ns = j1.number_input("Safety stock", 0.0, 1e9, 100.0); nr = j2.number_input("Reorder level", 0.0, 1e9, 300.0)
     if st.button("Add inventory item"):
         try:
             if nr < ns: raise ValueError("Reorder level cannot be below safety stock.")
             reg.guarded_insert("sim_materials", [dict(material_id=nid.strip(), description=nd, unit="kg", opening_stock=nq, safety_stock=ns, reorder_level=nr)], detail="user-added item")
-            db.log_activity("Inventory Management", "Item added (simulated)", nid); ss.inv_msg = ("success", f"{nid} added as a SIMULATED record."); st.rerun()
+            db.log_activity("Inventory Management", "Inventory item added", nid); ss.inv_msg = ("success", f"{nid} added."); st.rerun()
         except reg.SimulationCapExceeded as e: st.error(str(e))
         except (ValueError, Exception) as e: st.error(f"Item not added: {e}")
 
-st.subheader("BOM consumption assumptions (simulated)")
+st.subheader("Material usage rates")
 st.dataframe(mv["bom"].rename(columns={"bom_id": "BOM", "process_code": "Process", "material_id": "Material", "basis": "Basis", "rate_kg": "kg per m2 (per colour if stated)"}).drop(columns="created"), hide_index=True, use_container_width=True)
-st.caption("Area = running metres x film width (mm / 1000). The width unit is an unverified assumption. Rates are illustrative, not measured.")
+st.caption("Material requirements are estimated from order area and the configured BOM rates.")
 st.subheader("Stock transactions")
 tx = mv["transactions"]
 st.dataframe(tx.sort_values("id", ascending=False).head(50) if len(tx) else pd.DataFrame(columns=["ts", "material_id", "kind", "qty_delta", "ref", "note"]), hide_index=True, use_container_width=True, height=220)

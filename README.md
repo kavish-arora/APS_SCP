@@ -25,21 +25,29 @@ Primary dataset: Tarigan, M. (2025). *Data for Flexible Packaging Scheduling*, M
 (https://data.mendeley.com/datasets/h66hb89k6z/1). The six workbooks in `data/raw/` are never modified. See `data_dictionary.md` for every column and field mapping.
 The planning design follows the capabilities described in the Asporva APS + SCP brochure; this project is independent of it.
 
+## Navigation
+The sidebar groups the workflow into **Dashboard**, **Planning & Scheduling**, **Materials**, and
+**Monitor & Control**. **Workspace** holds the guided demo, dataset integrity tools, and settings.
+Start with the dashboard, then move from orders to the schedule, compare/optimise candidate plans,
+and follow material and delivery risks through the control pages.
+On shorter viewports the sidebar page list scrolls independently while the APS&SCP brand stays visible;
+page-specific controls remain on their respective pages.
+
 ## Modules
 | Page | What it does |
 |---|---|
 | Guided Demo | Three scripted scenarios on copies/in memory; live data is untouched |
-| Executive Dashboard | Live KPIs, status/utilisation/workload/priority charts, alerts with links, recent activity |
-| Production Orders | View, add, edit orders; user orders stay separate from source records; Schedule This Order; material readiness |
-| Production Scheduling (APS) | FCFS, SPT, EDD and Priority-Based dispatching, finite-capacity Gantt, manual edits with validation, locks, export |
-| Schedule Optimisation | Compare the four rules, pick the best for an objective, what-if scenarios (breakdown, urgent order, capacity, priority) |
-| Resource Management | Machine availability, breakdown events and capacity changes with an impact preview before commit |
-| Inventory Management | Stock, reservations, receipts, adjustments, safety stock, shortage detection |
+| Overview | Live KPIs, status/utilisation/workload/priority charts, alerts with links, recent activity |
+| Orders | View, add, edit orders; user orders stay separate from source records; Schedule This Order; material readiness |
+| Schedule | Choose a dispatching rule or weighted objectives, set inputs before generation, view optimizer progress and the finite-capacity Gantt, edit with validation, lock assignments, export |
+| Analysis & What-if | Choose a weighted objective or a heuristic KPI, compare methods side by side, and preview operational scenarios without changing the live schedule |
+| Resources | Machine availability, breakdown events and capacity changes with an impact preview before commit |
+| Inventory | Stock, reservations, receipts, adjustments, safety stock, shortage detection |
 | MRP & Procurement | Time-phased MRP, planned purchase orders, supplier lead times, purchase-order lifecycle, receipts |
-| Supply Chain Planning | Supplier-to-delivery flow, supply-demand balance, alerts |
-| Delivery Management | On Track / At Risk / Delayed / Completed from the schedule |
+| Supply Chain | Supplier-to-delivery flow, supply-demand balance, alerts |
+| Delivery | On Track / At Risk / Delayed / Completed from the schedule |
 | KPI Analytics | Production, machine, scheduling, inventory and delivery KPIs with Excel/CSV export |
-| Data Management | Integrity monitor, validation, validated dataset replacement, exports, full backup |
+| Data & Integrity | Integrity monitor, validation, validated dataset replacement, exports, full backup |
 | Settings | Planning calendar, speed unit, setup, colour-capacity switch, assumption register |
 
 ## Planning assumptions (read before presenting)
@@ -53,6 +61,17 @@ The planning design follows the capabilities described in the Asporva APS + SCP 
 
 ## Scheduling method
 Dispatching-rule heuristic on an operating-time axis: ready operations are ranked by the chosen rule (ties: order id, then operation number), assigned to the machine with the earliest completion (or balanced load) in the first free gap, respecting precedence, release dates, downtime, unavailable machines and locked assignments. The result is the best schedule found by the heuristic, not a proven optimum.
+
+## Weighted schedule optimisation
+**Schedule** uses Google OR-Tools CP-SAT to generate a weighted machine schedule. The model uses integer operating minutes and optional machine intervals, enforces one eligible machine per schedulable operation, machine non-overlap (including downtime), precedence, release/material-ready times where supplied, unavailable machines, colour-capacity eligibility, and fixed manual locks. Setup is summed from the operation-machine setup data; the dataset does not provide sequence-dependent setup information.
+
+The six configurable objectives, in order, are tardiness, priority-weighted flow time, setup, makespan, workload imbalance (`max load - min load`) and schedule stability (moved-operation count plus operating-minute shift). Schedule generation runs the FCFS, SPT, EDD and Priority dispatch rules as baselines, uses the best candidate as a CP-SAT solution hint, and retains a feasible heuristic result if the solver reaches its time limit without returning a solution. The generated plan is saved or made live only after the existing schedule validator passes.
+
+**Analysis & What-if** uses one selector to choose weighted CP-SAT or a heuristic-linked KPI (FCFS/makespan, SPT/mean flow time, EDD/tardiness, or Priority/priority-weighted flow). Weighted controls appear only for the CP-SAT choice. Analysis reports solver feasibility, schedule KPI differences, gap and solve time without displaying or committing a machine-level schedule; use the **Schedule** page to generate and view that schedule.
+
+For each objective, its scale is the largest corresponding value among the available four heuristic baselines; if all baselines are zero, the model's zero lower bound is used with a unit denominator. The solver minimizes the weighted sum of scaled KPIs using integer coefficients; only relative weight ratios matter. **Gap %** is the relative difference between the incumbent objective and CP-SAT's best bound (zero means proven optimal for this model; `OPTIMAL` is reported with a 0% gap). A non-zero gap means the best feasible schedule found may be improved by up to that bound difference under the same model.
+
+**Optimality is only with respect to the constraints represented in the model.** Material inventory in the current app provides readiness statuses, not a ready timestamp; it does not create an inferred material-ready time. The optimizer accepts optional operation-level material-ready timestamps/minutes when a caller has them. Current setup data is not sequence-dependent, material supply timing is not modeled, and results are not a proof of an optimal real-world production plan. Dispatch rules remain available as heuristics.
 
 ## Tests
 ```bash
@@ -70,9 +89,9 @@ Or use the **Guided Demo** page, which runs three scenarios on copies and has a 
 
 ## Known limitations
 - The dataset has no machine calendars, material data, suppliers, transport or history, so those parts are simulated or absent; no trends are shown and no OEE is computed.
-- Material readiness is reported but does not constrain the scheduler.
+- Material readiness is reported but does not constrain the scheduler unless an operation-level material-ready time is supplied to the optimizer.
 - Drag-and-drop on the Gantt is not implemented; edits use a validated selection-based editor.
-- The scheduler is a heuristic; with the colour-capacity assumption ON the data is heavily overloaded on M3, so many orders are late by design.
+- Dispatch-rule schedules are heuristics. CP-SAT optimizes only the explicitly modeled constraints; with the colour-capacity assumption ON the data is heavily overloaded on M3, so many orders are late by design.
 - Operations may pause outside operating hours and resume; there is no sequence-dependent setup.
 - Community Cloud storage is not persistent.
 

@@ -10,7 +10,7 @@ from src import kpi_report as kr
 from src.exports import to_csv_bytes, to_excel_bytes
 
 init_state(); inject_css(); ss = st.session_state
-page_header("KPI Analytics", "Operational performance of the current plan. The dataset has no history, so figures describe the current plan, not trends.")
+page_header("KPI Analytics", "Review production, machine, scheduling, inventory and delivery performance for the current plan.")
 plan = ensure_plan(); mv = materials_view(plan); raw = ss.raw
 orders = plan["tables"]["orders_all"]; D = delivery_table(orders, plan["metrics"]["order_completion"], mv["readiness"])
 pn = raw["process"].set_index("Code")["Process"].to_dict(); mn = raw["machine"].set_index("Code")["Machine Name"].to_dict()
@@ -24,7 +24,6 @@ with tabs[0]:
     a.plotly_chart(px.bar(wl, x="Workload (h)", y="Process", orientation="h", title="Production workload by process (h)", color_discrete_sequence=["#1769AA"]).update_layout(**L), use_container_width=True)
     b.plotly_chart(px.bar(pr, x="level", y="orders", title="Production distribution by priority", color_discrete_sequence=["#169B8C"]).update_layout(xaxis_title=None, **L), use_container_width=True)
 with tabs[1]:
-    st.caption("Machine utilisation only. OEE is not reported: it needs availability, performance and quality data the dataset does not contain.")
     kpi_row([("Average utilisation", f"{sk['Average schedule utilisation']:.0%}"), ("Busy time (h)", f"{mt['Busy (h)'].sum():,.0f}"), ("Available time (h)", f"{mt['Available (h)'].sum():,.0f}"), ("Idle in horizon (h)", f"{mt['Idle in horizon (h)'].sum():,.0f}")])
     st.dataframe(mt.round(2), hide_index=True, use_container_width=True)
     st.plotly_chart(px.bar(mt.assign(U=mt.Utilisation * 100), x="Machine", y="U", title="Machine comparison: utilisation (%)", color_discrete_sequence=["#169B8C"]).update_layout(yaxis_title=None, **L), use_container_width=True)
@@ -36,12 +35,11 @@ with tabs[2]:
     if res:
         from src.optimisation import comparison_table
         ct = comparison_table(res); ct = (ct[["makespan_min", "total_tardiness_min", "imbalance_std_min", "avg_util"]] / [1440, 1440, 60, 0.01]).round(1)
-        ct.columns = ["Makespan (d)", "Tardiness (d)", "Imbalance (h)", "Avg util %"]; st.markdown("**Algorithm comparison** (from Schedule Optimisation)"); st.dataframe(ct, use_container_width=True)
-    else: st.info("Run Compare all rules on the Schedule Optimisation page to add the algorithm comparison here.")
+        ct.columns = ["Makespan (d)", "Tardiness (d)", "Imbalance (h)", "Avg util %"]; st.markdown("**Algorithm comparison** (from Analysis & What-if)"); st.dataframe(ct, use_container_width=True)
+    else: st.info("Run Compare dispatching rules on the Analysis & What-if page to add the algorithm comparison here.")
 with tabs[3]:
     kpi_row([(k, f"{v:,.0f}") for k, v in ik.items()])
     st.plotly_chart(px.bar(mv["stock"], x="material_id", y=["on_hand", "reserved", "available"], barmode="group", title="Inventory health (kg)").update_layout(xaxis_title=None, yaxis_title=None, legend_title=None, **L), use_container_width=True)
-    st.caption("Material data is simulated demonstration data.")
 with tabs[4]:
     kpi_row([(k, f"{v:,.0f}" if "days" not in k else f"{v:,.1f}") for k, v in dk.items()])
     st.plotly_chart(px.pie(D.status.value_counts().reset_index(), names="status", values="count", hole=.5, title="Orders by delivery status").update_layout(**L), use_container_width=True)

@@ -3,7 +3,8 @@ nothing is saved until the user commits. Used by Resource Management and (later)
 import copy
 import numpy as np
 import pandas as pd
-from .planning import run_plan
+from .planning import run_plan, run_weighted_plan
+from .scheduling.cpsat_optimizer import OBJECTIVE_PRESETS
 
 
 def apply_change(inputs, change):
@@ -59,9 +60,18 @@ def _why(status, change, rule, direct):
     return ""
 
 
-def impact_preview(raw, settings, base_plan, change, rule, objective="makespan"):
+def impact_preview(raw, settings, base_plan, change, rule, objective="makespan",
+                   objective_weights=None, iterations=150, progress_callback=None,
+                   time_limit_s=30, gap=0.01):
     inputs = apply_change(base_plan["inputs"], change)
-    scen = run_plan(raw, settings, rule=rule, objective=objective, **inputs)
+    if rule == "WEIGHTED":
+        scen = run_weighted_plan(
+            raw, settings, inputs, objective_weights or OBJECTIVE_PRESETS["Balanced"],
+            time_limit_s=time_limit_s, gap=gap, warm_start=base_plan,
+            progress_callback=progress_callback,
+        )
+    else:
+        scen = run_plan(raw, settings, rule=rule, objective=objective, **inputs)
     scen["inputs"] = inputs
     b, n = base_plan["schedule"], scen["schedule"]
     direct = _direct(b, base_plan["calendar"], change)

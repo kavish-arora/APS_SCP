@@ -4,7 +4,8 @@ from .config import PRIORITY_BANDS
 
 RULES = ["FCFS", "SPT", "EDD", "PRIORITY"]
 RULE_LABELS = {"FCFS": "FCFS - First Come First Served", "SPT": "SPT - Shortest Processing Time",
-               "EDD": "EDD - Earliest Due Date", "PRIORITY": "Priority-Based"}
+               "EDD": "EDD - Earliest Due Date", "PRIORITY": "Priority-Based",
+               "WEIGHTED": "Weighted multi-objective (CP-SAT)"}
 
 # Priority-Based score = sum of weight * component, each component in [0, 1]. Higher score is dispatched first.
 #   priority     : (6 - urgency_rank) / 5            (rank 1 = most urgent, needs a priority convention)
@@ -39,4 +40,6 @@ def sort_key(rule, c, pool, weights=None):
                  + w["processing"] * (1 - _norm(c["min_dur"], d_lo, d_hi))
                  + w["availability"] * (1 - _norm(c["best_start"] - c["ready"], w_lo, w_hi)))
         return (-score, c["due"], c["min_dur"]) + tie
+    if rule == "WEIGHTED":
+        return (c["operation_priority"], c["due"], c["min_dur"]) + tie
     raise ValueError(f"Unknown rule {rule}")

@@ -13,7 +13,7 @@ from src.config import CAPACITY_PCT_RANGE
 from src.units import fmt_duration
 
 init_state(); inject_css(); ss = st.session_state
-page_header("Resource Management", "Machine availability, breakdowns and capacity. Every change is previewed against the real scheduler, then committed so all modules recalculate.")
+page_header("Resource Management", "Review machine availability and capacity, then preview how changes affect the schedule.")
 plan = ensure_plan()
 raw, cal, m, sch = ss.raw, plan["calendar"], plan["metrics"], plan["schedule"]
 H = ss.settings.operating_hours_per_day
@@ -119,14 +119,17 @@ with t3:
     k = capset.get(sel, {"hours": H, "pct": 100.0})
     w1, w2 = st.columns(2)
     wh = w1.number_input(f"Working hours/day (plant calendar: {H:g})", 1.0, float(H), float(min(k["hours"], H)), 0.5, key=f"wh_{sel}")
-    cp = w2.slider("Capacity % (demonstration range)", CAPACITY_PCT_RANGE[0], CAPACITY_PCT_RANGE[1], int(k["pct"]), key=f"cp_{sel}")
-    st.caption("Demonstration adjustment: reduced hours and capacity lengthen this machine's operations proportionally. Not factory data.")
+    cp = w2.slider("Capacity adjustment (%)", CAPACITY_PCT_RANGE[0], CAPACITY_PCT_RANGE[1], int(k["pct"]), key=f"cp_{sel}")
+    st.caption("Capacity changes scale machine throughput and recalculate affected operation durations.")
     if st.button("Preview capacity impact", key="p_cap"):
         change = {"type": "capacity", "machine": sel, "hours": wh, "pct": cp}
 
 if change:
     with st.spinner("Rescheduling with the change applied..."):
-        ss.res_preview = impact_preview(raw, ss.settings, plan, change, ss.rule, ss.objective)
+        ss.res_preview = impact_preview(
+            raw, ss.settings, plan, change, ss.rule, ss.objective, ss.get("objective_weights"),
+            ss.get("weighted_iterations", 150),
+        )
 
 pv = ss.get("res_preview")
 if pv:

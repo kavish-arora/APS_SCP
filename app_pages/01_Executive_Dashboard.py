@@ -8,7 +8,7 @@ from src import supply_chain as scp
 from src.config import PRIORITY_COLOURS, PRIORITY_ORDER
 from src import database as db
 from src.state import init_state, ensure_plan, materials_view
-from src.ui_components import inject_css, kpi_row, badge
+from src.ui_components import inject_css, kpi_row
 from src.units import fmt_duration
 
 init_state(); inject_css(); ss = st.session_state
@@ -17,10 +17,23 @@ sch, uns, m, cal, raw = plan["schedule"], plan["unscheduled"], plan["metrics"], 
 
 h1, h2 = st.columns([4, 1])
 h1.title("Executive Dashboard")
-h1.caption("Integrated Manufacturing Planning & Supply Chain Management")
+h1.caption("A live view of orders, the production plan, materials and delivery risk.")
 if h2.button("Refresh", use_container_width=True): st.rerun()
-st.markdown(f"**Planning date:** {cal.plan_start:%d %b %Y} &nbsp; " + badge("6 of 6 workbooks loaded", "real") + " &nbsp; "
-            + badge(ss.settings.calendar_label().split(" - ")[0], "warn" if ss.settings.is_continuous else "real"), unsafe_allow_html=True)
+
+st.subheader("Follow the production flow")
+flow = st.columns(4)
+for col, key, title, description, target, action in [
+    (flow[0], "orders", "Orders", "Review demand, priority and due dates.", "app_pages/02_Production_Orders.py", "Open orders →"),
+    (flow[1], "schedule", "Schedule", "Generate and validate the machine plan.", "app_pages/03_Production_Scheduling.py", "Open schedule →"),
+    (flow[2], "analysis", "Analyse", "Compare schedules and test what-if changes.", "app_pages/04_Schedule_Optimisation.py", "Compare schedules →"),
+    (flow[3], "control", "Control", "Track material, capacity and delivery risks.", "app_pages/09_Delivery_Management.py", "View delivery →"),
+]:
+    with col.container(key=f"flow-{key}"):
+        st.page_link(
+            target,
+            label=f"**{title}**\n\n{description}\n\n{action}",
+            width="stretch",
+        )
 
 orders = plan["orders"]
 oc = m["order_completion"]
@@ -31,7 +44,7 @@ kpi_row([("Total production orders", len(orders)), ("Total machines", len(raw["m
 kpi_row([("Scheduled production quantity", f"{sched_qty/1e6:.2f} M m", "Running metres of fully scheduled orders"),
          ("Orders not fully scheduled", m["incomplete_orders"]),
          ("At-risk orders (planned late)", m["tardy_orders"], "Planned completion after due date in the current schedule"),
-         ("Material shortages", int((mv["summary"].status == "Shortage").sum()), "Materials that cannot cover scheduled demand (simulated stock data)")])
+         ("Material shortages", int((mv["summary"].status == "Shortage").sum()), "Materials that cannot cover scheduled demand")])
 
 # ---- alerts: every one is computed from the current plan and inputs
 alerts = []
@@ -43,10 +56,9 @@ if m["tardy_orders"]: alerts.append(("warning", f"Potential delivery delay: {m['
 if m["ops_beyond_horizon"]: alerts.append(("warning", f"{m['ops_beyond_horizon']} operation(s) finish after the {ss.settings.horizon_days}-day planning horizon.", "app_pages/03_Production_Scheduling.py"))
 un = db.unavailable_machines()
 if un: alerts.append(("warning", f"Machine unavailable: {', '.join(sorted(un))}.", "app_pages/05_Resource_Management.py"))
-if not ss.settings.enforce_colour_limit: alerts.append(("warning", "Printer colour capacity is not enforced: results are a relaxed-constraint sensitivity analysis.", "app_pages/12_Settings.py"))
+if not ss.settings.enforce_colour_limit: alerts.append(("warning", "Printer colour-capacity limit is off.", "app_pages/12_Settings.py"))
 for sev, text, target in scp.alerts(D, mv, plan):
     if "Capacity shortage" in text or "at risk" in text or "fulfilment" in text: alerts.append((sev, text, target))
-alerts.append(("info", f"Speed unit is an unverified assumption ({ss.settings.speed_unit.replace('_', ' ')}); calendar: {ss.settings.calendar_label().split(' - ')[0]}.", "app_pages/12_Settings.py"))
 
 for sev, text in mv["alerts"][:6]: alerts.append((sev if sev in ("error", "warning") else "info", text, "app_pages/07_MRP_Procurement.py"))
 # ---- charts (all computed from the live plan)
