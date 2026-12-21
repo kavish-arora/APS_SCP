@@ -47,7 +47,7 @@ if imp:
         if st.button("Dismiss impact"): ss.order_impact = None; st.rerun()
 
 # ---- KPIs
-horizon_days = st.sidebar.number_input("Deadline warning window (days from planning start)", 1, 120, 14, key="ord_warn")
+horizon_days = st.number_input("Deadline warning window (days from planning start)", 1, 120, 14, key="ord_warn")
 due_soon = int((df.due_date <= cal.plan_start + pd.Timedelta(days=horizon_days)).sum())
 kpi_row([("Total orders", len(df), f"{(df.origin == 'USER_CREATED').sum()} user-created"),
          ("High-priority orders", int((df.urgency_rank <= 2).sum()), "Critical or High (application priority 5 or 4)"),

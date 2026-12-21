@@ -121,10 +121,27 @@ def test_optimisation_compare_scenario_and_save_leave_live_data_untouched():
     at.session_state.settings = replace(at.session_state.settings, priority_convention="HIGHER_IS_MORE_URGENT")
     at.switch_page("app_pages/04_Schedule_Optimisation.py").run()
     assert not at.exception, at.exception
-    next(b for b in at.button if b.label == "Compare all rules").click().run()
+    next(b for b in at.button if b.label == "Compare methods").click().run()
     assert not at.exception, at.exception
     assert list(at.session_state.opt_results) == ["FCFS", "SPT", "EDD", "PRIORITY"]
-    assert any("not a proven optimum" in s.value for s in at.success)
+    assert any("best schedule found" in s.value for s in at.success)
+    at.switch_page("app_pages/03_Production_Scheduling.py").run()
+    at.selectbox(key="schedule_rule_input").set_value("WEIGHTED").run()
+    assert not at.exception, at.exception
+    assert at.session_state.rule == "FCFS"
+    assert at.session_state.plan["meta"]["rule"] == "FCFS"
+    assert not at.session_state.plan.get("optimization")
+    at.slider(key="schedule_time_limit_input").set_value(5).run()
+    next(b for b in at.button if b.label == "GENERATE SCHEDULE").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state.rule == "WEIGHTED"
+    assert at.session_state.plan["optimization"]["time_limit_s"] == 5
+    assert at.session_state.plan["optimization"]["objective_weights"] == at.session_state.objective_weights
+    assert not any("Best heuristic:" in item.value for item in at.caption)
+    assert not any("Normalised contribution" in str(item.value) for item in at.dataframe)
+    at.session_state.analysis_time_limit_input = 5
+    at.switch_page("app_pages/04_Schedule_Optimisation.py").run()
+    assert not at.exception, at.exception
     live_before = (db.unavailable_machines(), len(db.downtime_events()), db.capacities(), len(db.user_orders()), db.priority_overrides())
     next(b for b in at.button if b.label == "Run scenario A").click().run()
     assert not at.exception and at.session_state.scenario["summary"]["ops_directly_affected"] > 0
@@ -204,3 +221,46 @@ def test_demo_mode_runs_all_three_scenarios_without_changing_live_data():
     assert len(db.read_table("inventory_transactions")) == 0 and len(db.read_table("purchase_orders")) == 0 and not db.unavailable_machines()
     next(b for b in at.button if b.label == "Reset demo").click().run(); assert "sandbox" not in at.session_state
     db.reset_demo()
+
+
+def test_weighted_analysis_compares_methods_without_committing_the_live_schedule():
+    from src import database as db
+    from dataclasses import replace
+    at = _fresh()
+    at.session_state.settings = replace(
+        at.session_state.settings,
+        priority_convention="HIGHER_IS_MORE_URGENT",
+    )
+    at.switch_page("app_pages/04_Schedule_Optimisation.py").run()
+    assert not at.exception, at.exception
+    at.selectbox(key="analysis_objective_input").set_value(
+        "Weighted objective (CP-SAT)",
+    ).run()
+    at.slider(key="analysis_time_limit_input").set_value(5).run()
+    live_schedule = at.session_state.plan["schedule"].copy()
+    next(b for b in at.button if b.label == "Compare methods").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state.rule == "FCFS"
+    assert at.session_state.plan["meta"]["rule"] == "FCFS"
+    assert at.session_state.plan["schedule"].equals(live_schedule)
+    assert set(at.session_state.opt_results) == {"FCFS", "SPT", "EDD", "PRIORITY", "WEIGHTED"}
+    assert at.session_state.opt_cpsat_result["status"] in ("OPTIMAL", "FEASIBLE")
+    assert not any(
+        button.label == "Commit validated schedule to live plan"
+        for button in at.button
+    )
+    assert not hasattr(at.session_state, "cpsat_preview")
+    db.reset_demo()
+
+
+def test_page_specific_inputs_render_in_page_not_in_sidebar():
+    at = _fresh()
+    at.switch_page("app_pages/02_Production_Orders.py").run()
+    assert not at.exception, at.exception
+    assert any(widget.key == "ord_warn" for widget in at.number_input)
+    assert not at.sidebar.number_input
+
+    at.switch_page("app_pages/07_MRP_Procurement.py").run()
+    assert not at.exception, at.exception
+    assert any(widget.label == "Protect safety stock in MRP" for widget in at.checkbox)
+    assert not at.sidebar.checkbox

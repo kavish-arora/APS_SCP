@@ -6,10 +6,12 @@ from .preprocessing import build_all
 from .scheduler import schedule
 from .planning_calendar import PlanningCalendar, downtime_to_op_intervals
 from .kpi_calculations import schedule_metrics
+from .scheduling.cpsat_optimizer import optimise
 
 
 def run_plan(raw, settings, rule="FCFS", downtime_events=None, unavailable=None, locked=None,
-             weights=None, objective="makespan", priority_overrides=None, capacity=None, order_edits=None, user_orders=None):
+             weights=None, objective="makespan", priority_overrides=None, capacity=None, order_edits=None, user_orders=None,
+             operation_priorities=None, objective_weights=None):
     settings.validate()
     H = settings.operating_hours_per_day
     cap_f = {m: (min(float(v["hours"]), H) / H, float(v["pct"]) / 100.0) for m, v in (capacity or {}).items()}
@@ -24,13 +26,25 @@ def run_plan(raw, settings, rule="FCFS", downtime_events=None, unavailable=None,
     h_op = cal.horizon_op_minutes(settings.horizon_days)
     locked = [{**lk, "start_min": cal.to_op(lk["start_ts"])} if "start_ts" in lk else lk for lk in (locked or [])]
     res = schedule(t["operations"], orders, plan_start, rule=rule, weights=weights, objective=objective,
-                   unavailable=unavailable, downtime=down_op, locked=locked, horizon_minutes=h_op, calendar=cal)
+                   unavailable=unavailable, downtime=down_op, locked=locked, horizon_minutes=h_op, calendar=cal,
+                   operation_priorities=operation_priorities, objective_weights=objective_weights)
     codes = list(raw["machine"].Code)
     res["metrics"] = schedule_metrics(res, t["operations"], orders, codes, cal, settings.horizon_days, down_op, unavailable)
     res.update({"machine_codes": codes, "horizon_op": h_op, "ops": t["operations"], "orders": orders, "tables": t, "calendar": cal, "settings": settings,
                 "downtime_op": down_op, "capacity": capacity or {}, "unavailable": set(unavailable or []), "fingerprint": settings.fingerprint(),
                 "calendar_label": settings.calendar_label()})
     return res
+
+
+def run_weighted_plan(raw, settings, inputs, objective_weights, time_limit_s=30,
+                      gap=0.01, warm_start=None, progress_callback=None):
+    """Prepare existing planning inputs, then solve them with the CP-SAT engine."""
+    problem = run_plan(raw, settings, rule="FCFS", **inputs)
+    problem["inputs"] = inputs
+    return optimise(
+        problem, objective_weights, time_limit_s=time_limit_s, gap=gap,
+        warm_start=warm_start, progress_callback=progress_callback,
+    )
 
 
 def recompute_metrics(plan, schedule):

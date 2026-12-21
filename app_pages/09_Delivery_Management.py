@@ -10,7 +10,7 @@ from src.config import PRIORITY_COLOURS, PRIORITY_ORDER, priority_label
 from src.units import fmt_duration
 
 init_state(); inject_css(); ss = st.session_state
-page_header("Delivery Management", "How the schedule affects order completion and due dates. No transport or routing data exists, so none is simulated.")
+page_header("Delivery Management", "Track planned completion dates, delivery risk and order status.")
 plan = ensure_plan(); mv = materials_view(plan)
 c1, c2 = st.columns(2)
 risk_days = c1.number_input("At-risk threshold (days of slack)", 0.0, 60.0, 2.0, 0.5)

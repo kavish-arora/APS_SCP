@@ -5,17 +5,16 @@ import plotly.express as px
 import streamlit as st
 from src import demo, procurement as proc, database as db
 from src.state import init_state, ensure_plan
-from src.ui_components import inject_css, page_header, kpi_row, badge
+from src.ui_components import inject_css, page_header, kpi_row
 from src.scheduling_rules import RULE_LABELS, RULES
 from src.resource_impact import impact_preview
 from src.charts import gantt_figure
 from src.units import fmt_duration
 
 init_state(); inject_css(); ss = st.session_state
-page_header("Guided Demo", "Three scripted scenarios for presentation. Demos run on copies and in memory: your orders, schedule, stock and settings are not changed.")
+page_header("Guided Demo", "Try scheduling, machine breakdown and material procurement scenarios without changing planning data.")
 plan = ensure_plan(); raw = ss.raw
 names = raw["machine"].set_index("Code")["Machine Name"].to_dict(); pn = raw["process"].set_index("Code")["Process"].to_dict()
-st.markdown(badge("Demo mode: live data untouched", "real"), unsafe_allow_html=True)
 if st.button("Reset demo"):
     demo.drop_sandbox(ss.get("sandbox")); [ss.pop(k, None) for k in ("sandbox", "d1", "d2", "d3_step", "d3_mat")]; st.rerun()
 t1, t2, t3 = st.tabs(["Demo 1  Normal scheduling", "Demo 2  Machine breakdown", "Demo 3  Shortage and procurement"])
@@ -46,7 +45,13 @@ with t2:
     day = b2.number_input("Breakdown starts (days after planning start)", 0, 90, 5, key="d2_d"); dur = b3.number_input("Duration (days)", 1, 60, 10, key="d2_n")
     if st.button("Simulate breakdown", type="primary", key="d2_go"):
         s0 = plan["calendar"].plan_start + pd.Timedelta(days=int(day))
-        ss.d2 = impact_preview(raw, ss.settings, plan, {"type": "downtime", "machine": mch, "start": s0, "end": s0 + pd.Timedelta(days=int(dur)), "reason": "demo"}, ss.rule)
+        ss.d2 = impact_preview(
+            raw, ss.settings, plan,
+            {"type": "downtime", "machine": mch, "start": s0,
+             "end": s0 + pd.Timedelta(days=int(dur)), "reason": "demo"},
+            ss.rule, objective_weights=ss.get("objective_weights"),
+            iterations=ss.get("weighted_iterations", 150),
+        )
     r = ss.get("d2")
     if r is not None:
         s = r["summary"]
@@ -57,7 +62,7 @@ with t2:
         st.markdown("**Revised schedule**"); st.plotly_chart(gantt_figure(r["scenario"]["schedule"], names, pn), use_container_width=True)
 
 with t3:
-    st.markdown("**Stock falls, MRP flags a shortage, a purchase order is raised and received, and availability recovers. Work happens on a sandbox copy of the database.**")
+    st.markdown("**Reduce stock, review the shortage, then create and receive a purchase order.**")
     mats = ["RM-PET", "RM-ADH", "RM-INK", "RM-PE", "RM-RESIN"]
     step = ss.get("d3_step", 0)
     c1, c2 = st.columns([1, 2])
@@ -77,10 +82,9 @@ with t3:
         if step == 1 and st.button("2  Generate purchase recommendation", type="primary"):
             n = demo.sandbox_generate_po(mv, sb); ss.d3_step = 2; st.rerun()
         pos = proc.purchase_orders(sb)
-        if step >= 2: st.dataframe(pos[pos.material_id == mt][["po_id", "material_id", "supplier_id", "qty", "order_date", "expected_date", "status", "data_source"]], hide_index=True, use_container_width=True)
+        if step >= 2: st.dataframe(pos[pos.material_id == mt][["po_id", "material_id", "supplier_id", "qty", "order_date", "expected_date", "status"]], hide_index=True, use_container_width=True)
         if step == 2 and not pos[pos.material_id == mt].empty and st.button("3  Create the purchase order and record its receipt", type="primary"):
             po = pos[pos.material_id == mt].iloc[0]; demo.sandbox_receive(po.po_id, sb, mv["as_of"]); ss.d3_step = 3; st.rerun()
         if step == 2 and pos[pos.material_id == mt].empty: st.info("MRP found no shortage for this material, so no purchase is recommended. Reset and lower the stock further.")
         if step >= 3:
             st.success(f"Receipt recorded. {mt} now has {stock.loc[mt, 'on_hand']:,.0f} kg on hand (status {stock.loc[mt, 'status']}); the shortage is {'cleared' if S.loc[mt, 'status'] == 'OK' else 'reduced'}.")
-    st.caption("The sandbox is a copy of the database. Reset demo deletes it; the live inventory is never changed.")

@@ -5,16 +5,16 @@ import plotly.express as px
 import streamlit as st
 from src import database as db, procurement as proc
 from src.state import init_state, ensure_plan, materials_view
-from src.ui_components import inject_css, page_header, kpi_row, badge
+from src.ui_components import inject_css, page_header, kpi_row
 from src.exports import to_csv_bytes
 
 init_state(); inject_css(); ss = st.session_state
 page_header("MRP & Procurement", "Time-phased material requirements from the live schedule, planned purchase orders, expected receipts and supply alerts.")
 plan = ensure_plan()
-ss.mrp_safety = st.sidebar.checkbox("Protect safety stock in MRP", ss.get("mrp_safety", True))
+ss.mrp_safety = st.checkbox("Protect safety stock in MRP", ss.get("mrp_safety", True))
 mv = materials_view(plan); S = mv["summary"]; pos = mv["pos"]
 if ss.get("mrp_msg"): getattr(st, ss.mrp_msg[0])(ss.mrp_msg[1]); ss.mrp_msg = None
-st.markdown(badge("Supplier, lead-time and BOM data are SIMULATED", "warn") + f" &nbsp; MRP as-of {mv['as_of']:%d %b %Y} (planning start). Need dates come from the schedule; unscheduled orders use their release date.", unsafe_allow_html=True)
+st.caption(f"MRP as of {mv['as_of']:%d %b %Y}. Need dates are based on the production schedule.")
 
 open_po = pos[pos.status.isin(["Planned", "Created", "In Transit"])]
 kpi_row([("Material requirement lines", len(mv["req_lines"]), f"{S.gross_requirement.gt(0).sum()} materials in demand"), ("Material shortages", int((S.status == "Shortage").sum())),
@@ -26,10 +26,10 @@ if not mv["alerts"]: st.success("No material or supply alerts.")
 st.subheader("Material requirements and procurement recommendations")
 t = S.assign(usable=S.on_hand - S.reserved - (S.safety_stock if ss.mrp_safety else 0))
 show = t[["material_id", "gross_requirement", "reserved_cover", "on_hand", "reserved", "safety_stock", "usable", "scheduled_receipts", "net_requirement", "first_shortage", "planned_qty", "supplier", "lead_time_days", "planned_order_date", "planned_arrival", "days_late", "status"]].copy()
-show.columns = ["Material", "Gross requirement", "Covered by reservation", "On hand", "Reserved", "Safety stock", "Usable stock", "Scheduled receipts", "Net requirement", "First shortage", "Suggested PO qty", "Supplier (simulated)", "Lead time (d)", "Order by", "Expected arrival", "Days late", "Status"]
+show.columns = ["Material", "Gross requirement", "Covered by reservation", "On hand", "Reserved", "Safety stock", "Usable stock", "Scheduled receipts", "Net requirement", "First shortage", "Suggested PO qty", "Supplier", "Lead time (d)", "Order by", "Expected arrival", "Days late", "Status"]
 for c in ("First shortage", "Order by", "Expected arrival"): show[c] = pd.to_datetime(show[c]).dt.strftime("%d %b %Y").fillna("")
 st.dataframe(show.round(0), hide_index=True, use_container_width=True)
-st.caption("Gross = remaining requirement of all open orders. Net = gross - reservations - usable stock (on hand - reserved - safety stock) - scheduled receipts. The suggested quantity covers the time-phased peak deficit, rounded up to the supplier's lot size.")
+st.caption("Net requirement accounts for reservations, usable stock, safety stock and scheduled receipts. Suggested quantities cover peak deficit and supplier lot size.")
 g1, g2 = st.columns([1, 3])
 if g1.button("Generate planned purchase orders", type="primary"):
     n = proc.persist_planned(mv["planned"], mv["as_of"]); db.log_activity("MRP & Procurement", "Purchase recommendation generated", f"{n} planned order(s)")
@@ -41,10 +41,10 @@ st.plotly_chart(fig.update_layout(height=320, margin=dict(l=0, r=0, t=40, b=0), 
 st.subheader("Purchase orders")
 if pos.empty: st.info("No purchase orders yet. Generate planned purchase orders above.")
 else:
-    pv = pos[["po_id", "material_id", "supplier_id", "qty", "order_date", "expected_date", "status", "origin", "data_source", "received_qty", "received_date", "edited"]].copy()
+    pv = pos[["po_id", "material_id", "supplier_id", "qty", "order_date", "expected_date", "status", "received_qty", "received_date"]].copy()
     st.dataframe(pv.sort_values("po_id"), hide_index=True, use_container_width=True, height=240)
     sel = st.selectbox("Purchase order", pos.po_id.tolist(), key="po_sel"); po = pos.set_index("po_id").loc[sel]
-    st.caption(f"PO {sel}: {po.material_id}, {po.qty:,.0f} kg, status **{po.status}** ({po.data_source}).")
+    st.caption(f"PO {sel}: {po.material_id}, {po.qty:,.0f} kg, status **{po.status}**.")
     if po.status in ("Planned", "Created", "In Transit"):
         offers = mv["offers"][mv["offers"].material_id == po.material_id]
         e1, e2, e3 = st.columns(3)
@@ -83,9 +83,8 @@ with st.expander("Create a purchase order manually"):
             db.log_activity("MRP & Procurement", "Purchase order created", f"PO {pid} {m}"); ss.mrp_msg = ("success", f"PO {pid} created."); st.rerun()
         except ValueError as e: st.error(str(e))
 
-st.subheader("Supplier information (simulated)")
-st.dataframe(mv["offers"].drop(columns="created").rename(columns={"offer_id": "Offer", "supplier_id": "Supplier", "supplier_name": "Name", "material_id": "Material", "lead_time_days": "Lead time (d)", "lot_size": "Lot size (kg)", "capacity_per_month": "Capacity (kg/month)", "data_source": "Data source"}), hide_index=True, use_container_width=True)
-st.caption("No supplier performance ratings are shown: there is no real history to base them on.")
+st.subheader("Supplier offers")
+st.dataframe(mv["offers"].drop(columns=["created", "data_source"]).rename(columns={"offer_id": "Offer", "supplier_id": "Supplier", "supplier_name": "Name", "material_id": "Material", "lead_time_days": "Lead time (d)", "lot_size": "Lot size (kg)", "capacity_per_month": "Capacity (kg/month)"}), hide_index=True, use_container_width=True)
 st.subheader("Production readiness by order")
 rd = mv["readiness"].drop(columns="deficit_by_material")
 st.dataframe(rd.rename(columns={"order_id": "Order", "readiness": "Material readiness", "short_materials": "Short materials"}), hide_index=True, use_container_width=True, height=240)

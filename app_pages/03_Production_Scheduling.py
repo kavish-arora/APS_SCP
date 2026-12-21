@@ -5,40 +5,159 @@ import plotly.express as px
 import streamlit as st
 from src import database as db
 from datetime import datetime
-from src.state import init_state, ensure_plan, mark_inputs_current
+from src.state import init_state, generate_plan, mark_inputs_current
 from src.planning import recompute_metrics
 from src.schedule_validation import validate_edit, apply_edit, validate_schedule
 from src.ui_components import inject_css, page_header, kpi_row, badge
 from src.scheduling_rules import RULES, RULE_LABELS, DEFAULT_WEIGHTS
+from src.scheduling.cpsat_optimizer import (
+    OBJECTIVE_LABELS, OBJECTIVE_ORDER, OBJECTIVE_PRESETS,
+)
 from src.config import PRIORITY_COLOURS, PRIORITY_ORDER, priority_label
 from src.exports import to_csv_bytes, to_excel_bytes
 from src.units import fmt_duration
 
 init_state(); inject_css(); ss = st.session_state
-page_header("Production Scheduling (APS)", "Finite-capacity flexible job-shop scheduling with dispatching rules. Heuristic result: the best schedule found, not a proven optimum.")
+page_header("Production Scheduling (APS)", "Choose a scheduling method and its inputs, then explicitly generate a finite-capacity plan.")
+
+
+def _apply_schedule_preset():
+    selected = st.session_state.schedule_preset_input
+    for key, value in OBJECTIVE_PRESETS[selected].items():
+        st.session_state[f"schedule_weight_{key}"] = value
+
 
 # ---- controls
 prio_ok = True
-with st.container(border=True):
-    c1, c2, c3 = st.columns([2, 2, 1.2])
-    rules = [r for r in RULES if r != "PRIORITY" or prio_ok]
-    if ss.rule not in rules: ss.rule = "FCFS"
-    ss.rule = c1.selectbox("Scheduling algorithm", rules, index=rules.index(ss.rule), format_func=RULE_LABELS.get)
-    ss.objective = c2.selectbox("Machine selection objective", ["makespan", "balance"], index=["makespan", "balance"].index(ss.objective),
-                                format_func={"makespan": "Earliest completion (min makespan)", "balance": "Balance machine workload"}.get)
-    go = c3.button("GENERATE SCHEDULE", type="primary", use_container_width=True)
-    st.caption("Priority scale (application convention): 5 Critical, 4 High, 3 Medium, 2 Low, 1 Lowest. The original Prioritas value is kept as a separate field.")
-    weights = None
-    if ss.rule == "PRIORITY":
-        with st.expander("Priority score weights"):
-            st.caption("score = w1 x priority + w2 x due-date urgency + w3 x short processing + w4 x low machine wait (each 0 to 1). Higher score dispatches first; ties: due date, processing time, order id.")
-            w = st.columns(4)
-            weights = {k: w[i].slider(k.replace("_", " "), 0.0, 1.0, DEFAULT_WEIGHTS[k], 0.05, key=f"w_{k}") for i, k in enumerate(DEFAULT_WEIGHTS)}
+if ss.get("schedule_editor_active_rule") != ss.rule:
+    ss.schedule_rule_input = (
+        "WEIGHTED"
+        if "schedule_editor_active_rule" not in ss and ss.rule == "FCFS"
+        else ss.rule
+    )
+    ss.schedule_machine_objective_input = ss.objective
+    for key in OBJECTIVE_ORDER:
+        ss[f"schedule_weight_{key}"] = ss.objective_weights.get(
+            key, OBJECTIVE_PRESETS["Balanced"][key],
+        )
+    ss.schedule_editor_active_rule = ss.rule
+if "schedule_preset_input" not in ss:
+    ss.schedule_preset_input = "Balanced"
 
-with st.spinner("Scheduling..."):
-    plan = ensure_plan(weights, force=go)
+with st.container(border=True):
+    c1, c2 = st.columns(2)
+    rules = [r for r in RULES if r != "PRIORITY" or prio_ok] + ["WEIGHTED"]
+    selected_rule = c1.selectbox(
+        "Scheduling algorithm", rules, format_func=RULE_LABELS.get, key="schedule_rule_input",
+    )
+    if selected_rule == "WEIGHTED":
+        selected_objective = "makespan"
+        c2.caption(
+            "Positive makespan and balance weights also guide machine assignment; "
+            "if both are zero, earliest completion is used."
+        )
+    else:
+        selected_objective = c2.selectbox(
+            "Machine selection objective", ["makespan", "balance"],
+            format_func={
+                "makespan": "Earliest completion (min makespan)",
+                "balance": "Balance machine workload",
+            }.get,
+            key="schedule_machine_objective_input",
+        )
+    dispatch_weights = None
+    objective_weights = {
+        key: float(ss.get(
+            f"schedule_weight_{key}",
+            ss.objective_weights.get(key, OBJECTIVE_PRESETS["Balanced"][key]),
+        ))
+        for key in OBJECTIVE_ORDER
+    }
+    if selected_rule == "PRIORITY":
+        with st.expander("Priority score weights"):
+            st.caption("Set the relative importance of order urgency, due-date risk, shorter processing times and machine availability.")
+            w = st.columns(4)
+            dispatch_weights = {
+                key: w[i].slider(
+                    key.replace("_", " "), 0.0, 1.0, DEFAULT_WEIGHTS[key], 0.05,
+                    key=f"w_{key}",
+                )
+                for i, key in enumerate(DEFAULT_WEIGHTS)
+            }
+    elif selected_rule == "WEIGHTED":
+        st.caption(
+            "The exact CP-SAT solver minimizes a scaled weighted sum of these objectives. "
+            "The current schedule is used as the stability reference."
+        )
+        st.selectbox(
+            "Objective preset", list(OBJECTIVE_PRESETS), key="schedule_preset_input",
+            on_change=_apply_schedule_preset,
+        )
+        for row_start in (0, 3):
+            objective_cols = st.columns(3)
+            for index, key in enumerate(OBJECTIVE_ORDER[row_start:row_start + 3]):
+                objective_weights[key] = objective_cols[index].slider(
+                    f"{OBJECTIVE_LABELS[key]} weight",
+                    0.0,
+                    1.0,
+                    key=f"schedule_weight_{key}",
+                    help="Weights are relative; their ratios determine the trade-off.",
+                )
+        time_limit_s = st.slider(
+            "Solver time limit (seconds)", 5, 120, 30, 5,
+            key="schedule_time_limit_input",
+        )
+        gap = st.slider(
+            "Relative gap limit", 0.0, 0.10, 0.01, 0.005,
+            key="schedule_gap_input",
+            help="The solver can stop once the incumbent is within this relative gap of its best bound.",
+        )
+        if not any(objective_weights.values()):
+            st.warning("Set at least one objective weight above zero before generating a schedule.")
+
+    go = st.button(
+        "GENERATE SCHEDULE",
+        type="primary",
+        disabled=selected_rule == "WEIGHTED" and not any(objective_weights.values()),
+        key="generate_schedule",
+    )
+
 if go:
-    db.log_activity("Production Scheduling", "Schedule regenerated", f"{ss.rule}, {ss.objective}")
+    try:
+        if selected_rule == "WEIGHTED":
+            progress = st.progress(0, text="Preparing weighted schedule")
+            plan = generate_plan(
+                selected_rule, selected_objective, objective_weights=objective_weights,
+                time_limit_s=time_limit_s, gap=gap,
+                progress_callback=lambda fraction, message: progress.progress(
+                    fraction, text=message,
+                ),
+            )
+        else:
+            with st.spinner("Generating schedule..."):
+                plan = generate_plan(
+                    selected_rule, selected_objective, weights=dispatch_weights,
+                )
+    except ValueError as exc:
+        st.error(f"Could not generate the schedule: {exc}")
+        plan = ss.plan
+    else:
+        db.log_activity(
+            "Production Scheduling", "Schedule regenerated",
+            f"{selected_rule}, {selected_objective}",
+        )
+else:
+    plan = ss.plan
+
+if plan is None:
+    st.info("Choose the scheduling method and inputs above, then select **GENERATE SCHEDULE**.")
+    st.stop()
+
+if (selected_rule, selected_objective) != (ss.rule, ss.objective):
+    st.info(
+        f"Your selections are not active yet. The page is showing the current "
+        f"{RULE_LABELS[ss.rule]} schedule; select **GENERATE SCHEDULE** to apply the new inputs."
+    )
 
 if ss.get("dropped_unlocked"):
     st.warning(f"{ss.dropped_unlocked} unlocked manual edit(s) were discarded because the schedule was recalculated. Locked assignments were kept.")
@@ -49,10 +168,23 @@ m = recompute_metrics(plan, sch) if has_draft else plan["metrics"]
 uns, cal = plan["unscheduled"], plan["calendar"]
 if has_draft:
     st.warning(f"Draft: {len(ss.draft_edits)} unsaved manual edit(s). KPIs and charts show the draft. Save changes or Revert changes below.")
+if ss.rule == "WEIGHTED" and not has_draft and plan.get("optimization"):
+    optimization = plan["optimization"]
+    st.subheader("Generated weighted schedule")
+    kpi_row([
+        ("Solver status", optimization["status"]),
+        ("Relative gap", f"{optimization['gap_percent']:.2f}%"
+         if optimization["gap_percent"] is not None else "n/a"),
+        ("Solve time", f"{optimization['solve_time_s']:.2f} s"),
+    ])
+    st.caption(
+        "This is the generated machine schedule. Compare weighted objectives with "
+        "dispatching rules on the Analysis & What-if page."
+    )
 total_ops = plan["ops"].drop_duplicates(["order_id", "op_seq"]).shape[0]
 st.markdown(badge(ss.settings.calendar_label(), "warn" if ss.settings.is_continuous else "real"), unsafe_allow_html=True)
 if not ss.settings.enforce_colour_limit:
-    st.warning("Relaxed-constraint sensitivity analysis: printer colour capacity is not enforced. This is not a verified feasible production plan.")
+    st.warning("Printer colour-capacity limit is off; confirm machine compatibility before publishing this schedule.")
 for lk in plan.get("rejected_locks", []):
     st.error(f"Lock rejected for order {lk['order_id']} op {lk['op_seq']}: {lk['reason']}")
 
@@ -92,8 +224,6 @@ else:
     fig.add_vline(x=pd.Timestamp(cal.plan_start) + pd.Timedelta(days=ss.settings.horizon_days), line_dash="dash", line_color="#D9534F",
                   annotation_text="Planning horizon end", annotation_position="top left")
     st.plotly_chart(fig, use_container_width=True)
-    if not ss.settings.is_continuous:
-        st.caption("Bars span calendar time; work pauses outside operating hours and resumes.")
 
 # ---- supporting views
 cap = m["capacity"].copy(); cap["Machine"] = cap.machine_code.map(lambda c: f"{c} {names[c]}")
@@ -163,7 +293,7 @@ with st.container(border=True):
             else:
                 db.clear_lock(ed["order_id"], ed["op_seq"]); ss.saved_unlocked += 1
         plan["schedule"] = ss.draft; plan["metrics"] = recompute_metrics(plan, ss.draft)
-        db.save_schedule(ss.draft); mark_inputs_current(weights)
+        db.save_schedule(ss.draft); mark_inputs_current(plan["inputs"].get("weights"))
         db.log_activity("Production Scheduling", "Manual edits saved", f"{len(ss.draft_edits)} edit(s)")
         ss.draft, ss.draft_edits = None, []
         ss.edit_msg = ("success", "Changes saved to the shared schedule. Locked assignments persist through regeneration; unlocked ones last until the next recalculation.")

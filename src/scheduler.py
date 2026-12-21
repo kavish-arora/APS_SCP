@@ -27,7 +27,8 @@ def _insert(busy, s, e):
 
 
 def schedule(ops, orders, plan_start, rule="FCFS", weights=None, objective="makespan",
-             balance_weight=0.25, unavailable=None, downtime=None, locked=None, horizon_minutes=None, calendar=None):
+             balance_weight=0.25, unavailable=None, downtime=None, locked=None, horizon_minutes=None, calendar=None,
+             operation_priorities=None, objective_weights=None, operation_ready_times=None):
     """
     ops       : DataFrame from build_operations (all rows; infeasible rows are used for reasons only)
     orders    : DataFrame from build_orders (release_date, due_date, priority_raw, urgency_rank, ...)
@@ -40,6 +41,8 @@ def schedule(ops, orders, plan_start, rule="FCFS", weights=None, objective="make
     calendar = calendar or PlanningCalendar(plan_start)
     plan_start = calendar.plan_start
     unavailable = set(unavailable or []); downtime = downtime or {}; locked = locked or []
+    operation_priorities = operation_priorities or {}; objective_weights = objective_weights or {}
+    operation_ready_times = operation_ready_times or {}
     mins = calendar.to_op
 
     feas = ops[ops.feasible & ~ops.machine_code.isin(unavailable)]
@@ -74,13 +77,28 @@ def schedule(ops, orders, plan_start, rule="FCFS", weights=None, objective="make
         return min(opt[key].values())
 
     def place(key, ready):
-        best = None
+        options = []
         for m, d in opt[key].items():
             s = _find_slot(busy[m], ready, d); e = s + d
-            k = (e, s, int(m[1:])) if objective == "makespan" else (e + balance_weight * load[m], e, int(m[1:]))
-            if best is None or k < best[0]:
-                best = (k, m, s, e, d)
-        return best[1:]
+            options.append((m, s, e, d, load[m] + d))
+        w_makespan = float(objective_weights.get("makespan", 0.0))
+        w_balance = float(objective_weights.get("balance", 0.0))
+        if w_makespan + w_balance > 0:
+            min_end = min(x[2] for x in options); max_end = max(x[2] for x in options)
+            min_load = min(x[4] for x in options); max_load = max(x[4] for x in options)
+            def normalise(value, low, high):
+                return (value - low) / (high - low) if high > low else 0.0
+            best = min(options, key=lambda x: (
+                w_makespan * normalise(x[2], min_end, max_end)
+                + w_balance * normalise(x[4], min_load, max_load),
+                x[2], x[1], int(x[0][1:])
+            ))
+        else:
+            best = min(options, key=lambda x: (
+                (x[2], x[1], int(x[0][1:])) if objective == "makespan"
+                else (x[2] + balance_weight * load[x[0]], x[2], int(x[0][1:]))
+            ))
+        return best[:4]
 
     def remaining(oid, seq):
         return sum(min_dur((oid, q)) for q in range(seq, seqs[oid] + 1) if (oid, q) in opt)
@@ -92,9 +110,10 @@ def schedule(ops, orders, plan_start, rule="FCFS", weights=None, objective="make
             if seq > seqs[oid] or st["blocked"]:
                 continue
             key = (oid, seq)
+            ready = max(st["ready"], float(operation_ready_times.get(key, st["ready"])))
             if key in lock_map:
                 m, s, e = lock_map[key]
-                c = {"order_id": oid, "op_seq": seq, "ready": st["ready"], "best": (m, s, e, e - s), "best_start": s}
+                c = {"order_id": oid, "op_seq": seq, "ready": ready, "best": (m, s, e, e - s), "best_start": s}
             elif key not in opt:
                 # no feasible, available machine -> unscheduled, blocks the rest of the order
                 reasons = ops[(ops.order_id == oid) & (ops.op_seq == seq)]
@@ -106,10 +125,11 @@ def schedule(ops, orders, plan_start, rule="FCFS", weights=None, objective="make
                 st["blocked"] = True
                 continue
             else:
-                m, s, e, d = place(key, st["ready"])
-                c = {"order_id": oid, "op_seq": seq, "ready": st["ready"], "best": (m, s, e, d), "best_start": s}
+                m, s, e, d = place(key, ready)
+                c = {"order_id": oid, "op_seq": seq, "ready": ready, "best": (m, s, e, d), "best_start": s}
             c.update({"release": rel[oid], "due": due[oid], "urgency_rank": o.loc[oid, "urgency_rank"],
-                      "min_dur": min_dur(key) if key in opt else c["best"][3]})
+                      "min_dur": min_dur(key) if key in opt else c["best"][3],
+                      "operation_priority": operation_priorities.get(key, float("inf"))})
             c["remaining_min"] = remaining(oid, seq)
             pool.append(c)
         if not pool:
@@ -121,7 +141,7 @@ def schedule(ops, orders, plan_start, rule="FCFS", weights=None, objective="make
         m, s, e, d = chosen["best"]
         st = state[oid]
         if (oid, seq) in lock_map:
-            if s < st["ready"]:     # precedence violated by lock
+            if s < chosen["ready"]:     # precedence or material readiness violated by lock
                 unsched.append({"order_id": oid, "op_seq": seq, "process_code": proc_of[(oid, seq)],
                                 "reason": "Locked start precedes predecessor completion"})
                 for q in range(seq + 1, seqs[oid] + 1):
